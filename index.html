@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>两个人的回忆</title>
+<style>
+:root{--bg:#11151c;--card:#182029;--line:#26313d;--fg:#e8eef5;--dim:#8b9bb0;--accent:#7fc8ff;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:16px 14px 40px}
+h1{font-size:20px;margin:8px 0 4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+.note{font-size:16px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.stat b{display:block;font-size:18px;color:var(--accent)}
+.stat span{font-size:12px;color:var(--dim)}
+.tl{border-left:2px solid var(--line);padding-left:12px}
+.tl .it{margin:0 0 14px}
+.tl .d{color:var(--accent);font-size:13px}
+.tl .t{font-size:15px}
+.tl .more{color:var(--dim);font-size:13px;margin-top:4px;white-space:pre-wrap}
+.chg{font-size:13px;color:var(--dim);margin:8px 0}
+#gate{padding-top:12vh;text-align:center}
+#gate input{width:60%;max-width:220px;font-size:22px;text-align:center;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--fg);letter-spacing:.3em}
+#gate button{margin-top:14px;display:block;width:60%;max-width:220px;margin-left:auto;margin-right:auto;padding:12px;border-radius:12px;border:0;background:var(--accent);color:#0b1420;font-size:16px;font-weight:600}
+.err{color:#ff9c9c;font-size:13px;min-height:20px;margin-top:10px}
+#app{display:none}
+.top{display:flex;justify-content:space-between;align-items:baseline}
+.top a{color:var(--dim);font-size:12px;text-decoration:none}
+</style>
+</head>
+<body>
+<div id="gate">
+  <h1>两个人的回忆</h1>
+  <p style="color:var(--dim);font-size:13px">输一次码，才解的开。</p>
+  <input id="code" type="password" inputmode="numeric" autocomplete="off">
+  <button id="go">解开</button>
+  <div class="err" id="err"></div>
+</div>
+<div id="app">
+  <div class="top"><h1>两个人的回忆</h1><a href="#" id="lock">锁上</a></div>
+  <div class="card note" id="note"></div>
+  <div class="stats" id="stats"></div>
+  <div class="card" id="milestones"></div>
+  <h1>一路走来的日子</h1>
+  <div class="tl" id="timeline"></div>
+  <h1>我改过的地方</h1>
+  <div id="changes"></div>
+  <p style="color:var(--dim);font-size:12px" id="stamp"></p>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let RAW = null;
+
+if ('serviceWorker' in navigator) { navigator.serviceWorker.register('./sw.js').catch(()=>{}); }
+
+async function loadEnc() {
+  const r = await fetch('./data.enc.json?t=' + Date.now(), {cache:'no-store'});
+  if (!r.ok) throw new Error('没拿到加密数据');
+  return await r.json();
+}
+function b64(s){ const bin = atob(s); const u = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return u; }
+
+async function decrypt(enc, code) {
+  const km = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({name:'PBKDF2', salt:b64(enc.salt), iterations:enc.iter, hash:'SHA-256'}, km, {name:'AES-GCM', length:256}, false, ['decrypt']);
+  const buf = await crypto.subtle.decrypt({name:'AES-GCM', iv:b64(enc.iv)}, key, b64(enc.ct));
+  return JSON.parse(new TextDecoder().decode(buf));
+}
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+function render(d) {
+  RAW = d;
+  if (d.note) $('note').innerHTML = esc(d.note.text || '') + '<div style="color:var(--dim);font-size:12px;margin-top:6px">' + esc(d.note.date||'') + '</div>';
+  $('stats').innerHTML = (d.stats||[]).map(s => '<div class="stat"><b>' + esc(s.v) + '</b><span>' + esc(s.k) + '</span></div>').join('');
+  $('milestones').innerHTML = (d.milestones||[]).map(m => '<div style="margin:4px 0"><b>' + esc(m.name) + '</b> <span style="color:var(--dim);font-size:13px">' + esc(m.desc||'') + '</span></div>').join('');
+  $('timeline').innerHTML = (d.timeline||[]).map(t => '<div class="it"><div class="d">' + esc(t.date) + '</div><div class="t">' + esc(t.text) + '</div>' + (t.more ? '<div class="more">' + esc(t.more) + '</div>' : '') + '</div>').join('');
+  $('changes').innerHTML = (d.changes||[]).map(c => '<div class="chg"><span style="color:var(--accent)">' + esc(c.d) + '</span> · ' + esc(c.t) + '</div>').join('');
+  $('stamp').textContent = '已经解开了 · ' + new Date().toLocaleString();
+  $('gate').style.display = 'none';
+  $('app').style.display = 'block';
+}
+
+async function tryCode(code) {
+  $('err').textContent = '解开中…';
+  const enc = await loadEnc();
+  try {
+    const d = await decrypt(enc, code);
+    localStorage.setItem('xixi_code', code);
+    render(d);
+    $('err').textContent = '';
+  } catch (e) {
+    $('err').textContent = '解不开，码不对？';
+    localStorage.removeItem('xixi_code');
+  }
+}
+
+$('go').onclick = async () => {
+  const code = $('code').value.trim();
+  if (!code) { $('err').textContent = '先输码'; return; }
+  try { await tryCode(code); } catch (e) { $('err').textContent = '连不上，等会儿再试'; }
+};
+$('code').onkeydown = e => { if (e.key === 'Enter') $('go').click(); };
+$('lock').onclick = e => { e.preventDefault(); localStorage.removeItem('xixi_code'); location.reload(); };
+
+(async () => {
+  const saved = localStorage.getItem('xixi_code');
+  if (saved) {
+    try { await tryCode(saved); } catch (e) { $('err').textContent = '暂时连不上，等会儿再试。'; }
+  }
+  // 页面开着的时候自动看有没有新内容
+  setInterval(async () => {
+    if (!RAW) return;
+    try {
+      const enc = await loadEnc();
+      const code = localStorage.getItem('xixi_code');
+      if (code) { const d = await decrypt(enc, code); if (JSON.stringify(d) !== JSON.stringify(RAW)) render(d); }
+    } catch (e) {}
+  }, 60000);
+})();
+</script>
+</body>
+</html>
